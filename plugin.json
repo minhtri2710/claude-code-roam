@@ -1,0 +1,9 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "beowulf.claude-code",
+  "version": "0.1.0",
+  "title": "Claude Code",
+  "description": "Use Claude Code's local login as a model provider while Pi Roam owns tool execution.",
+  "icon": "neurology",
+  "requires": ["pi.providers", "pi.harness"]
+}

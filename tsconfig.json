@@ -1,0 +1,5 @@
+{
+  "extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
+  "compilerOptions": {"types": ["node", "react"]},
+  "include": ["*.ts", "*.tsx", "src/**/*.ts", "test/**/*.ts"]
+}
