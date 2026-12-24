@@ -18,7 +18,7 @@
     }
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.10.0"
+    "@earendil-works/pi-ai": "1.11.0"
   },
   "exports": {
     "./contract.ts": "./contract.ts"
