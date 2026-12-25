@@ -1652,8 +1652,13 @@ async function acquireProcess(input: RunClaudeInput, plan: ClaudeLaunchPlan): Pr
   });
 }
 
-/** Close warm Claude processes for one Pi session, or all sessions. */
+/** The sessions' requests that run now, from their first step on: a process that still starts is in no cache. */
+const sessionRequests = new Set<{ sessionId: string; closing: AbortController; ended: Promise<unknown> }>();
+
+/** Close one Pi session's Claude processes, or all sessions', and end the requests they have open. */
 export async function closeClaudeProcesses(sessionId?: string): Promise<void> {
+  const requests = [...sessionRequests].filter((request) => !sessionId || request.sessionId === sessionId);
+  for (const { closing } of requests) closing.abort(new Error("Claude Code was stopped: its session was closed"));
   const workers = await withManagerLock(() => {
     if (sessionId) {
       const worker = processCache.get(sessionId);
@@ -1664,7 +1669,7 @@ export async function closeClaudeProcesses(sessionId?: string): Promise<void> {
     processCache.clear();
     return all;
   });
-  await Promise.allSettled(workers.map((worker) => worker.close()));
+  await Promise.allSettled([...workers.map((worker) => worker.close()), ...requests.map(({ ended }) => ended)]);
 }
 
 /** Test/debug visibility without exposing child processes themselves. */
@@ -1681,6 +1686,23 @@ process.once("exit", () => {
 });
 
 export async function runClaudeRequest(input: RunClaudeInput): Promise<RunClaudeOutput> {
+  const { sessionId } = input;
+  if (!sessionId) return answerRequest(input);
+  const closing = new AbortController();
+  const signal = input.signal ? AbortSignal.any([input.signal, closing.signal]) : closing.signal;
+  const ended = answerRequest({ ...input, signal }).catch((error: unknown) => {
+    throw closing.signal.aborted ? closing.signal.reason : error;
+  });
+  const request = { sessionId, closing, ended };
+  sessionRequests.add(request);
+  try {
+    return await ended;
+  } finally {
+    sessionRequests.delete(request);
+  }
+}
+
+async function answerRequest(input: RunClaudeInput): Promise<RunClaudeOutput> {
   input.signal?.throwIfAborted();
   const plan = await launchPlan(input);
   const acquired = await acquireProcess(input, plan);
@@ -1706,7 +1728,7 @@ export async function runClaudeRequest(input: RunClaudeInput): Promise<RunClaude
     // A warm process can hold stale hidden state. If it failed before streaming
     // or reaching the API, nothing was shown or charged, so replay once on a fresh process.
     if (acquired.continuation && !acquired.worker.startedOutput && !input.signal?.aborted) {
-      return runClaudeRequest(input);
+      return answerRequest(input);
     }
     throw error;
   }

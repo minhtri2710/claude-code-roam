@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { type AssistantMessage, isRetryableAssistantError } from "@earendil-works/pi-ai";
-import { closeClaudeProcesses } from "../src/claude-cli.ts";
+import { cachedClaudeProcessCount, closeClaudeProcesses } from "../src/claude-cli.ts";
 import { CLAUDE_CODE_MODELS } from "../src/model-catalog.ts";
 import type { AnthropicStreamEvent } from "../src/native-types.ts";
 import { streamClaudeCode } from "../src/stream.ts";
@@ -14,9 +15,13 @@ import { streamClaudeCode } from "../src/stream.ts";
 // Asks the relay as Claude Code does, naming its pid, and asks once more when told to. With FAKE_MERGE it leaves out
 // answers that only think and joins the user messages around them.
 const FAKE_CLAUDE = `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (event) => console.log(JSON.stringify(event));
+const pause = (ms = 0) => new Promise((resolve) => setTimeout(resolve, Number(ms)));
+appendFileSync(import.meta.dirname + "/pids", process.pid + "\\n");
 if (process.argv[2] === "auth") {
+  await pause(process.env.FAKE_LOGIN_MS);
   send({ loggedIn: true });
   process.exit(0);
 }
@@ -35,6 +40,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const ask = () => fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages", {
     method: "POST", headers: { "x-pid": String(process.pid) }, body: JSON.stringify({ messages: process.env.FAKE_MERGE ? merged() : messages }),
   }).then((response) => response.text()).then(() => false, () => true);
+  await pause(process.env.FAKE_WAIT_MS);
   const is_error = await ask();
   if (process.env.FAKE_ASK_TWICE) await ask();
   for (const isUsingOverage of JSON.parse(process.env.FAKE_OVERAGE ?? "[]")) send({ type: "rate_limit_event", rate_limit_info: { isUsingOverage } });
@@ -71,7 +77,8 @@ type Ask = (messages: unknown[], options?: object) => Promise<AssistantMessage>;
 /** Runs `run` against an endpoint that answers every request with `respond`. */
 async function relayed(
   respond: (request: http.IncomingMessage, response: http.ServerResponse, body: string) => void,
-  run: (ask: Ask) => Promise<void>,
+  /** `running`: the stand-ins that run now. */
+  run: (ask: Ask, running: () => Promise<number[]>) => Promise<void>,
   env: Record<string, string> = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "roam-claude-relayed-"));
@@ -90,8 +97,19 @@ async function relayed(
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
     };
     const model = CLAUDE_CODE_MODELS.find(({ id }) => id === "claude-opus-5-5")!;
-    await run((messages, options) =>
-      streamClaudeCode(model, { messages } as never, { env: { ...base, ...env }, timeoutMs: 5_000, ...options } as never).result(),
+    await run(
+      (messages, options) =>
+        streamClaudeCode(model, { messages } as never, { env: { ...base, ...env }, timeoutMs: 5_000, ...options } as never).result(),
+      async () => {
+        const pids = (await readFile(join(root, "pids"), "utf8").catch(() => "")).split("\n").filter(Boolean).map(Number);
+        return pids.filter((pid) => {
+          try {
+            return process.kill(pid, 0);
+          } catch {
+            return false;
+          }
+        });
+      },
     );
   } finally {
     await closeClaudeProcesses();
@@ -262,4 +280,52 @@ test("stops for usage credits also when a later report of the turn says otherwis
       assert.match(answer.errorMessage!, /usage credits/);
     },
     { FAKE_OVERAGE: "[true,false]" },
+  ));
+
+const ANSWER = sse([START, ...textBlock("ok"), ...ended("end_turn")]);
+
+// Each stage of a turn a close can fall in: `warm`, a turn before it; `turns`, how many run at once.
+for (const [stage, env, { warm = false, turns = 1 }] of [
+  ["checks the login", { FAKE_LOGIN_MS: "600" }, {}],
+  ["starts Claude Code", { FAKE_WAIT_MS: "600" }, {}],
+  ["goes on with a kept process", { FAKE_WAIT_MS: "600" }, { warm: true }],
+  ["runs two turns", { FAKE_WAIT_MS: "600" }, { turns: 2 }],
+] as [string, Record<string, string>, { warm?: boolean; turns?: number }][]) {
+  test(`keeps nothing of a session closed while it ${stage}`, () =>
+    relayed(
+      streams(ANSWER),
+      async (ask, running) => {
+        const options = { sessionId: "closed" };
+        const history: unknown[] = [says("one")];
+        if (warm) history.push(await ask(history, options), says("two"));
+        const open = Array.from({ length: turns }, () => ask(history, options));
+        const other = ask([says("hi")], { sessionId: "other" });
+        await delay(300);
+        await closeClaudeProcesses("closed");
+        for (const answer of await Promise.all(open)) {
+          assert.equal(answer.stopReason, "error");
+          assert.match(answer.errorMessage!, /session was closed/);
+          assert.equal(isRetryableAssistantError(answer), false);
+        }
+        assert.equal((await other).stopReason, "stop", (await other).errorMessage);
+        assert.equal(cachedClaudeProcessCount(), 1);
+        assert.equal((await running()).length, 1);
+        const next = await ask([says("again")], options);
+        assert.equal(next.stopReason, "stop", next.errorMessage);
+      },
+      env,
+    ));
+}
+
+test("leaves nothing running once a close has ended", () =>
+  relayed(
+    streams(ANSWER),
+    async (ask, running) => {
+      const answer = ask([says("one")], { sessionId: "closed" });
+      await delay(300);
+      await closeClaudeProcesses("closed");
+      assert.deepEqual([cachedClaudeProcessCount(), await running()], [0, []]);
+      await answer;
+    },
+    { FAKE_LOGIN_MS: "600" },
   ));
