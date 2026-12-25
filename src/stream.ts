@@ -114,7 +114,8 @@ function comparableContent(content: AssistantMessage["content"]): unknown[] {
       return {
         type: "thinking",
         thinking: block.thinking,
-        thinkingSignature: block.thinkingSignature,
+        // A block without a signature starts as "" in the stream.
+        thinkingSignature: block.thinkingSignature || undefined,
         redacted: block.redacted,
       };
     }
