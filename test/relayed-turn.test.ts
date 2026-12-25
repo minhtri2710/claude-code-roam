@@ -101,3 +101,18 @@ test("accepts a thinking block without a signature", () => {
     assert.equal(answer.content[0]?.type, "thinking");
   });
 });
+
+for (const [label, partial_json] of [["cut off", '{"path":"/a'], ["not an object", "[1]"]] as const) {
+  test(`ends a turn whose tool arguments are ${label} by its stop reason`, () => {
+    const call: AnthropicStreamEvent[] = [
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: "mcp__pi__read", input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json } },
+      { type: "content_block_stop", index: 0 },
+    ];
+    return relayed(streams(sse([START, ...call, ...ended("max_tokens")])), async (ask) => {
+      const answer = await ask([says("hi")]);
+      assert.equal(answer.stopReason, "length", answer.errorMessage);
+      assert.deepEqual(answer.content, [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]);
+    });
+  });
+}
