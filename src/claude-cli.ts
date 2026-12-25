@@ -1354,7 +1354,8 @@ class ClaudeProcess {
     // result. Our inert MCP response is therefore part of its hidden history,
     // while Pi will append the real tool result. That state is not a faithful
     // continuation and must be discarded; the next request replays from Pi.
-    if (message.content.some((block) => block.type === "tool_use")) {
+    // The same goes for a further request the relay denied: Pi never saw it.
+    if (this.relay.denied > 0 || message.content.some((block) => block.type === "tool_use")) {
       this.tipHash = undefined;
       return false;
     }

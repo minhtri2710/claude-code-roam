@@ -133,3 +133,17 @@ test("shows an answer that is no event stream instead of retrying it", () =>
       assert.equal(isRetryableAssistantError(answer), false);
     },
   ));
+
+test("does not continue a process whose further request was denied", () =>
+  relayed(
+    (request, response) => streams(sse([START, ...textBlock(String(request.headers["x-pid"])), ...ended("end_turn")]))(request, response),
+    async (ask) => {
+      const options = { sessionId: "denied" };
+      const first = await ask([says("one")], options);
+      assert.equal(first.stopReason, "stop", first.errorMessage);
+      const second = await ask([says("one"), first, says("two")], options);
+      assert.equal(second.stopReason, "stop", second.errorMessage);
+      assert.notDeepEqual(second.content, first.content);
+    },
+    { FAKE_ASK_TWICE: "1" },
+  ));
