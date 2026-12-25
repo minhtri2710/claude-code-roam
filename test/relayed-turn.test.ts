@@ -147,3 +147,14 @@ test("does not continue a process whose further request was denied", () =>
     },
     { FAKE_ASK_TWICE: "1" },
   ));
+
+test("stops for usage credits also when a later report of the turn says otherwise", () =>
+  relayed(
+    streams(sse([START, ...textBlock("ok"), ...ended("end_turn")])),
+    async (ask) => {
+      const answer = await ask([says("hi")]);
+      assert.equal(answer.stopReason, "error");
+      assert.match(answer.errorMessage!, /usage credits/);
+    },
+    { FAKE_OVERAGE: "[true,false]" },
+  ));

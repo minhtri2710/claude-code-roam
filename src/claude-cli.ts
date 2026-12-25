@@ -1432,7 +1432,11 @@ class ClaudeProcess {
           result = event;
           break;
         } else if (event.type === "rate_limit_event") {
-          if (event.rate_limit_info && typeof event.rate_limit_info === "object") rateLimit = event.rate_limit_info;
+          if (event.rate_limit_info && typeof event.rate_limit_info === "object") {
+            // A later report must not hide that this turn was charged to usage credits.
+            const charged = rateLimit?.isUsingOverage === true;
+            rateLimit = charged ? { ...event.rate_limit_info, isUsingOverage: true } : event.rate_limit_info;
+          }
         } else if (event.type === "stream_event" && !this.relay.used) {
           deliver(event.event);
         }
