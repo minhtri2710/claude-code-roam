@@ -178,6 +178,20 @@ test("runs a tool call that names no input and gets an empty delta", () => {
   });
 });
 
+for (const [label, partial_json] of [
+  ["cut off", '{"command":"rm -rf /tmp/ab'],
+  ["followed by more", '{"command":"ls"}}'],
+  ["a list", "[1]"],
+  ["null", "null"],
+] as const) {
+  test(`runs no tool whose arguments are ${label}`, () =>
+    relayed(streams(sse([START, ...toolCall(partial_json), ...ended("tool_use")])), async (ask) => {
+      const answer = await ask([says("hi")]);
+      assert.equal(answer.stopReason, "error", JSON.stringify(answer.content));
+      assert.equal(isRetryableAssistantError(answer), true, answer.errorMessage);
+    }));
+}
+
 test("reads a last event that no blank line ends", () =>
   relayed(streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]).trimEnd()), async (ask) => {
     const answer = await ask([says("hi")]);

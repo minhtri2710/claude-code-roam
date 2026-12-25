@@ -8,6 +8,9 @@ function copy<T>(value: T): T {
   return structuredClone(value);
 }
 
+/** Stop reasons that end an answer anywhere, also inside a tool call, which then does not run. */
+const CUT_OFF_REASONS = new Set(["max_tokens", "model_context_window_exceeded", "refusal"]);
+
 export class AnthropicCapture {
   message?: NativeMessage;
   complete = false;
@@ -18,6 +21,7 @@ export class AnthropicCapture {
   private pending = "";
   private readonly decoder = new TextDecoder();
   private readonly argumentsByIndex = new Map<number, string>();
+  private invalidArguments?: unknown;
 
   private readonly onEvent?: (event: AnthropicStreamEvent) => void;
   constructor(onEvent?: (event: AnthropicStreamEvent) => void) { this.onEvent = onEvent; }
@@ -78,11 +82,14 @@ export class AnthropicCapture {
           const raw = this.argumentsByIndex.get(event.index) ?? "";
           this.argumentsByIndex.delete(event.index);
           block.input ??= {};
-          // Arguments cut off by max_tokens do not parse; the block keeps its first input, as in the translated stream.
+          // The block keeps its first input, as in the translated stream; message_stop tells whether that may stand.
           try {
-            const parsed: unknown = JSON.parse(raw);
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) block.input = parsed as Record<string, unknown>;
-          } catch {}
+            const parsed: unknown = raw.trim() ? JSON.parse(raw) : block.input;
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Tool arguments are no JSON object");
+            block.input = parsed as Record<string, unknown>;
+          } catch (error) {
+            this.invalidArguments ??= error;
+          }
         }
         break;
       }
@@ -93,6 +100,8 @@ export class AnthropicCapture {
         }
         break;
       case "message_stop":
+        // A tool must not run with other arguments than the model gave.
+        if (this.invalidArguments && !CUT_OFF_REASONS.has(this.message?.stop_reason ?? "")) throw this.invalidArguments;
         this.complete = !!this.message?.stop_reason && this.argumentsByIndex.size === 0;
         break;
       case "error": {
