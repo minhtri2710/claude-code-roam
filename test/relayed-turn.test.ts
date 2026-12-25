@@ -34,12 +34,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (type !== "user" || shouldQuery === false) continue;
   const ask = () => fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages", {
     method: "POST", headers: { "x-pid": String(process.pid) }, body: JSON.stringify({ messages: process.env.FAKE_MERGE ? merged() : messages }),
-  }).then((response) => response.text()).catch(() => {});
-  await ask();
+  }).then((response) => response.text()).then(() => false, () => true);
+  const is_error = await ask();
   if (process.env.FAKE_ASK_TWICE) await ask();
   for (const isUsingOverage of JSON.parse(process.env.FAKE_OVERAGE ?? "[]")) send({ type: "rate_limit_event", rate_limit_info: { isUsingOverage } });
   messages.push({ role: "assistant", content: [{ type: "text", text: "ok" }] });
-  send({ type: "result", subtype: "success", is_error: false, usage });
+  send({ type: "result", subtype: is_error ? "error_during_execution" : "success", is_error, usage });
 }
 `;
 
@@ -191,6 +191,19 @@ for (const [label, partial_json] of [
       assert.equal(isRetryableAssistantError(answer), true, answer.errorMessage);
     }));
 }
+
+test("keeps a complete answer that half an event follows", () =>
+  relayed(streams(`${sse([START, ...textBlock("ok"), ...ended("end_turn")])}data: {"type":"pi`), async (ask) => {
+    const answer = await ask([says("hi")]);
+    assert.equal(answer.stopReason, "stop", answer.errorMessage);
+  }));
+
+test("tries again when a stream ends inside an event", () =>
+  relayed(streams(`${sse([START, ...textBlock("ok")])}data: {"type":"message_de`), async (ask) => {
+    const answer = await ask([says("hi")]);
+    assert.equal(answer.stopReason, "error");
+    assert.equal(isRetryableAssistantError(answer), true, answer.errorMessage);
+  }));
 
 test("reads a last event that no blank line ends", () =>
   relayed(streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]).trimEnd()), async (ask) => {

@@ -34,7 +34,11 @@ export class AnthropicCapture {
   finish(): void {
     // The last event may end with the stream instead of a blank line.
     this.pending += `${this.decoder.decode()}\n\n`;
-    this.consumeFrames();
+    try {
+      this.consumeFrames();
+    } catch {
+      // Half an event tells nothing; `complete` says whether the answer is whole without it.
+    }
   }
 
   private consumeFrames(): void {
