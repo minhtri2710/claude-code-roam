@@ -167,6 +167,17 @@ for (const [label, partial_json] of [["cut off", '{"path":"/a'], ["not an object
     }));
 }
 
+test("runs a tool call that names no input and gets an empty delta", () => {
+  const [start, ...rest] = toolCall("");
+  const call = structuredClone(start) as { content_block: { input?: object } };
+  delete call.content_block.input;
+  return relayed(streams(sse([START, call as never, ...rest, ...ended("tool_use")])), async (ask) => {
+    const answer = await ask([says("hi")]);
+    assert.equal(answer.stopReason, "toolUse", answer.errorMessage);
+    assert.deepEqual(answer.content, [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]);
+  });
+});
+
 test("reads a last event that no blank line ends", () =>
   relayed(streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]).trimEnd()), async (ask) => {
     const answer = await ask([says("hi")]);

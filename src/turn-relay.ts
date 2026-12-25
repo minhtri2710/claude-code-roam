@@ -77,6 +77,7 @@ export class AnthropicCapture {
         if (block?.type === "tool_use" && this.argumentsByIndex.has(event.index)) {
           const raw = this.argumentsByIndex.get(event.index) ?? "";
           this.argumentsByIndex.delete(event.index);
+          block.input ??= {};
           // Arguments cut off by max_tokens do not parse; the block keeps its first input, as in the translated stream.
           try {
             const parsed: unknown = JSON.parse(raw);
