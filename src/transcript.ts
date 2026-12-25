@@ -251,10 +251,17 @@ function canonicalAssistantContent(message: AssistantMessage): NativeContentBloc
   return blocks;
 }
 
+function isUnsignedThinking(block: NativeContentBlock): boolean {
+  return block.type === "thinking" && !block.signature;
+}
+
 function assistantContent(message: AssistantMessage): NativeContentBlock[] {
   const carrier = replayCarrier(message);
   if (carrier && projectionsEqual(assistantProjection(message), carrier.projection)) {
-    return clone(carrier.message.content);
+    const { content } = carrier.message;
+    if (!content.some(isUnsignedThinking)) return clone(content);
+    // Anthropic takes thinking back only with its signature, and no blank text, which may be all that is left.
+    return clone(content.filter((block) => !isUnsignedThinking(block) && (block.type !== "text" || block.text.trim())));
   }
 
   // A changed projection must not restore stale signed thinking. For messages

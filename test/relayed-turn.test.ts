@@ -11,7 +11,8 @@ import { CLAUDE_CODE_MODELS } from "../src/model-catalog.ts";
 import type { AnthropicStreamEvent } from "../src/native-types.ts";
 import { streamClaudeCode } from "../src/stream.ts";
 
-// Asks the relay as Claude Code does, naming its pid, and asks once more when told to.
+// Asks the relay as Claude Code does, naming its pid, and asks once more when told to. With FAKE_MERGE it leaves out
+// answers that only think and joins the user messages around them.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const send = (event) => console.log(JSON.stringify(event));
@@ -21,13 +22,18 @@ if (process.argv[2] === "auth") {
 }
 const usage = { input_tokens: 2, output_tokens: 1 };
 const messages = [];
+const merged = () => messages.reduce((kept, { role, content }) => {
+  if (role === "assistant" && content.every(({ type }) => type === "thinking")) return kept;
+  if (kept.at(-1)?.role !== role) return [...kept, { role, content }];
+  return [...kept.slice(0, -1), { role, content: [...kept.at(-1).content, ...content] }];
+}, []);
 for await (const line of createInterface({ input: process.stdin })) {
   const { type, message, shouldQuery } = JSON.parse(line);
   messages.push({ role: type, content: message.content });
   if (shouldQuery === false) send({ type: "result", num_turns: 0 });
   if (type !== "user" || shouldQuery === false) continue;
   const ask = () => fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages", {
-    method: "POST", headers: { "x-pid": String(process.pid) }, body: JSON.stringify({ messages }),
+    method: "POST", headers: { "x-pid": String(process.pid) }, body: JSON.stringify({ messages: process.env.FAKE_MERGE ? merged() : messages }),
   }).then((response) => response.text()).catch(() => {});
   await ask();
   if (process.env.FAKE_ASK_TWICE) await ask();
@@ -43,10 +49,20 @@ const ended = (stop_reason: string): AnthropicStreamEvent[] => [
   { type: "message_delta", delta: { stop_reason }, usage },
   { type: "message_stop" },
 ];
-const textBlock = (text: string): AnthropicStreamEvent[] => [
-  { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-  { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+const textBlock = (text: string, index = 0): AnthropicStreamEvent[] => [
+  { type: "content_block_start", index, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+  { type: "content_block_stop", index },
+];
+const UNSIGNED: AnthropicStreamEvent[] = [
+  { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hm" } },
   { type: "content_block_stop", index: 0 },
+];
+const toolCall = (partial_json: string, index = 0): AnthropicStreamEvent[] => [
+  { type: "content_block_start", index, content_block: { type: "tool_use", id: "t1", name: "mcp__pi__read", input: {} } },
+  { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json } },
+  { type: "content_block_stop", index },
 ];
 const sse = (events: AnthropicStreamEvent[]) => events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
 
@@ -54,14 +70,15 @@ type Ask = (messages: unknown[], options?: object) => Promise<AssistantMessage>;
 
 /** Runs `run` against an endpoint that answers every request with `respond`. */
 async function relayed(
-  respond: (request: http.IncomingMessage, response: http.ServerResponse) => void,
+  respond: (request: http.IncomingMessage, response: http.ServerResponse, body: string) => void,
   run: (ask: Ask) => Promise<void>,
   env: Record<string, string> = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "roam-claude-relayed-"));
   const executable = join(root, "claude.mjs");
   const upstream = http.createServer((request, response) => {
-    request.resume().once("end", () => respond(request, response));
+    let body = "";
+    request.setEncoding("utf8").on("data", (chunk) => (body += chunk)).once("end", () => respond(request, response, body));
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   try {
@@ -89,32 +106,65 @@ const streams = (body: string) => (_request: http.IncomingMessage, response: htt
   response.writeHead(200, { "content-type": "text/event-stream" }).end(body);
 };
 
-test("accepts a thinking block without a signature", () => {
-  const thinking: AnthropicStreamEvent[] = [
-    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hm" } },
-    { type: "content_block_stop", index: 0 },
-  ];
-  return relayed(streams(sse([START, ...thinking, ...ended("max_tokens")])), async (ask) => {
+test("accepts a thinking block without a signature", () =>
+  relayed(streams(sse([START, ...UNSIGNED, ...ended("max_tokens")])), async (ask) => {
     const answer = await ask([says("hi")]);
     assert.equal(answer.stopReason, "length", answer.errorMessage);
     assert.equal(answer.content[0]?.type, "thinking");
-  });
-});
+  }));
+
+const result = { role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "r" }], isError: false, timestamp: 0 };
+for (const [label, events, results, replayed] of [
+  ["alone", ended("max_tokens"), [], []],
+  ["before an empty text", [...textBlock("", 1), ...ended("max_tokens")], [], []],
+  ["before text", [...textBlock("ans", 1), ...ended("end_turn")], [], ["text"]],
+  ["before a tool call", [...toolCall('{"path":"/a"}', 1), ...ended("tool_use")], [result], ["tool_use"]],
+] as const) {
+  for (const [mode, options, env] of [
+    ["", {}, {}],
+    [" in a session", { sessionId: `unsigned ${label}` }, {}],
+    [" when Claude Code joins messages", {}, { FAKE_MERGE: "1" }],
+  ] as const) {
+    test(`goes on after unsigned thinking ${label}${mode}`, () => {
+      const sent: { role: string; content: { type: string; signature?: string }[] }[][] = [];
+      return relayed(
+        (request, response, body) => {
+          const { messages } = JSON.parse(body);
+          sent.push(messages);
+          if (sent.length === 1) return streams(sse([START, ...UNSIGNED, ...events]))(request, response);
+          // Anthropic refuses thinking without its signature.
+          if (messages.some(({ content }: (typeof sent)[0][0]) => content.some(({ type, signature }) => type === "thinking" && !signature))) {
+            return response.writeHead(400).end('{"error":{"message":"thinking.signature: Field required"}}');
+          }
+          streams(sse([START, ...textBlock("fine"), ...ended("end_turn")]))(request, response);
+        },
+        async (ask) => {
+          const history: unknown[] = [says("one")];
+          const first = await ask(history, options);
+          assert.notEqual(first.stopReason, "error", first.errorMessage);
+          // As conversations stored it: the carrier holds the thinking.
+          assert.match(JSON.stringify(first.diagnostics), /"thinking":"hm"/);
+          for (const more of [[first, ...results, says("two")], [says("three")]]) {
+            history.push(...more);
+            const next = await ask(history, options);
+            assert.equal(next.stopReason, "stop", next.errorMessage);
+            history.push(next);
+          }
+          assert.deepEqual(sent[1]!.filter(({ role }) => role === "assistant").flatMap(({ content }) => content.map(({ type }) => type)), replayed);
+        },
+        env,
+      );
+    });
+  }
+}
 
 for (const [label, partial_json] of [["cut off", '{"path":"/a'], ["not an object", "[1]"]] as const) {
-  test(`ends a turn whose tool arguments are ${label} by its stop reason`, () => {
-    const call: AnthropicStreamEvent[] = [
-      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: "mcp__pi__read", input: {} } },
-      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json } },
-      { type: "content_block_stop", index: 0 },
-    ];
-    return relayed(streams(sse([START, ...call, ...ended("max_tokens")])), async (ask) => {
+  test(`ends a turn whose tool arguments are ${label} by its stop reason`, () =>
+    relayed(streams(sse([START, ...toolCall(partial_json), ...ended("max_tokens")])), async (ask) => {
       const answer = await ask([says("hi")]);
       assert.equal(answer.stopReason, "length", answer.errorMessage);
       assert.deepEqual(answer.content, [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]);
-    });
-  });
+    }));
 }
 
 test("reads a last event that no blank line ends", () =>
