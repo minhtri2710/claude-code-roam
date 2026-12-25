@@ -355,10 +355,11 @@ export class TurnRelay {
       responseHeaders.connection = "close";
       response.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
 
+      const isStream = this.status === 200 && /^text\/event-stream\b/iu.test(upstreamResponse.headers["content-type"] ?? "");
       for await (const rawChunk of upstreamResponse) {
         const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
         if (this.status === 200) this.capture.feed(chunk);
-        else if (this.errorBody.length < 65_536) {
+        if (!isStream && this.errorBody.length < 65_536) {
           this.errorBody = Buffer.concat([this.errorBody, chunk]).subarray(0, 65_536);
         }
         if (!response.write(chunk)) await this.waitForDrain(response);

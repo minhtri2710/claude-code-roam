@@ -122,3 +122,14 @@ test("reads a last event that no blank line ends", () =>
     const answer = await ask([says("hi")]);
     assert.equal(answer.stopReason, "stop", answer.errorMessage);
   }));
+
+test("shows an answer that is no event stream instead of retrying it", () =>
+  relayed(
+    (_request, response) => response.writeHead(200, { "content-type": "text/html" }).end("<p>Sign in to the gateway</p>"),
+    async (ask) => {
+      const answer = await ask([says("hi")]);
+      assert.equal(answer.stopReason, "error");
+      assert.match(answer.errorMessage!, /Sign in to the gateway/);
+      assert.equal(isRetryableAssistantError(answer), false);
+    },
+  ));
