@@ -116,3 +116,9 @@ for (const [label, partial_json] of [["cut off", '{"path":"/a'], ["not an object
     });
   });
 }
+
+test("reads a last event that no blank line ends", () =>
+  relayed(streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]).trimEnd()), async (ask) => {
+    const answer = await ask([says("hi")]);
+    assert.equal(answer.stopReason, "stop", answer.errorMessage);
+  }));

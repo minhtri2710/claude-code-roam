@@ -28,7 +28,8 @@ export class AnthropicCapture {
   }
 
   finish(): void {
-    this.pending += this.decoder.decode();
+    // The last event may end with the stream instead of a blank line.
+    this.pending += `${this.decoder.decode()}\n\n`;
     this.consumeFrames();
   }
 
