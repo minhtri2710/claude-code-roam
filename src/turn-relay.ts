@@ -292,6 +292,7 @@ export class TurnRelay {
     this.sockets.add(response);
 
     let upstreamRequest: http.ClientRequest | undefined;
+    let upstreamResponse: http.IncomingMessage | undefined;
     try {
       let body = await this.readBody(request);
       this.originalRequestBody = Buffer.from(body);
@@ -329,8 +330,14 @@ export class TurnRelay {
         timeout: this.timeoutMs,
       });
       this.sockets.add(upstreamRequest);
+      // Node only reports the silence; the request goes on until it is destroyed.
+      upstreamRequest.once("timeout", () => {
+        const error = new Error(`Upstream request timed out: no data for ${this.timeoutMs} ms`);
+        upstreamResponse?.destroy(error);
+        upstreamRequest?.destroy(error);
+      });
 
-      const upstreamResponse = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      upstreamResponse = await new Promise<http.IncomingMessage>((resolve, reject) => {
         upstreamRequest!.once("response", resolve);
         upstreamRequest!.once("error", reject);
         upstreamRequest!.end(body);
@@ -364,6 +371,7 @@ export class TurnRelay {
       else response.destroy();
     } finally {
       if (upstreamRequest) this.sockets.delete(upstreamRequest);
+      if (upstreamResponse) this.sockets.delete(upstreamResponse);
       this.sockets.delete(request);
       this.sockets.delete(response);
       upstreamRequest?.destroy();

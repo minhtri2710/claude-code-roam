@@ -144,3 +144,23 @@ test("describes relay failures with their error code and nested errors", () => {
   assert.equal(describeFailure(Object.assign(new Error(""), { code: "ECONNRESET" })), "Error (ECONNRESET)");
   assert.equal(describeFailure("nope"), "UnknownError");
 });
+
+for (const [label, answers] of [["does not answer", false], ["stalls in its answer", true]] as const) {
+  test(`gives up on an upstream that ${label}`, { timeout: 5_000 }, async () => {
+    const upstream = http.createServer((_request, response) => {
+      if (answers) response.writeHead(200, { "content-type": "text/event-stream" }).write(": ping\n\n");
+    });
+    const relay = new TurnRelay(`http://127.0.0.1:${await listen(upstream)}`, 300);
+    try {
+      const baseUrl = await relay.start();
+      await fetch(`${baseUrl}/v1/messages`, { method: "POST", body: "{}" }).then((response) => response.text()).catch(() => {});
+      await relay.settled();
+      assert.match(relay.failure!, /no data for 300 ms/);
+      assert.equal(relay.upstreamFailed, !answers);
+    } finally {
+      await relay.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+}
