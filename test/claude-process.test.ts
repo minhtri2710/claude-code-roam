@@ -71,3 +71,15 @@ test("a command that takes too long is stopped with the processes it started", {
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   }));
+
+test("a session does not wait for another one's Claude Code to start", { ...posix, timeout: 10_000 }, () =>
+  withFake(`#!/bin/sh\nif [ "$1" = auth ]; then sleep "$FAKE_LOGIN"; fi\nexit 3\n`, async (env, root) => {
+    const ended: string[] = [];
+    // Another configuration folder, so the login is checked for each.
+    const start = (name: string, FAKE_LOGIN: string) =>
+      turn({ ...env, PI_CLAUDE_CODE_CONFIG_DIR: join(root, name), FAKE_LOGIN }, root, [says("hi")])
+        .catch(() => {})
+        .then(() => ended.push(name));
+    await Promise.all([start("slow", "2"), start("quick", "0")]);
+    assert.deepEqual(ended, ["quick", "slow"]);
+  }));

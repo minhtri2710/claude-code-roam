@@ -1601,8 +1601,8 @@ async function discardProcess(acquired: AcquiredProcess): Promise<void> {
 }
 
 async function acquireProcess(input: RunClaudeInput, plan: ClaudeLaunchPlan): Promise<AcquiredProcess> {
-  return withManagerLock(async () => {
-    const sessionId = input.sessionId;
+  const sessionId = input.sessionId;
+  const claimed = await withManagerLock(async (): Promise<AcquiredProcess | { retain: boolean }> => {
     const cached = sessionId ? processCache.get(sessionId) : undefined;
     if (cached && !cached.busy) {
       cached.clearExpiryTimer();
@@ -1633,10 +1633,16 @@ async function acquireProcess(input: RunClaudeInput, plan: ClaudeLaunchPlan): Pr
         await victim[1].close();
       }
     }
+    return { retain };
+  });
+  if ("worker" in claimed) return claimed;
 
-    const worker = await ClaudeProcess.create(input, plan);
-    worker.busy = true;
-    const retained = retain && processCache.size < MAX_CACHED_CLAUDE_PROCESSES;
+  // Outside the lock: a slow start must not hold up the other sessions.
+  const worker = await ClaudeProcess.create(input, plan);
+  worker.busy = true;
+  return withManagerLock(() => {
+    const retained =
+      claimed.retain && !processCache.has(sessionId!) && processCache.size < MAX_CACHED_CLAUDE_PROCESSES;
     if (retained) processCache.set(sessionId!, worker);
     return { worker, retained, continuation: false, sessionId };
   });
