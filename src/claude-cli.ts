@@ -175,7 +175,12 @@ export async function captureProcess(
   timeoutMs = 20_000,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   signal?.throwIfAborted();
-  const child = spawnCommand(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnCommand(command, args, {
+    env,
+    detached: process.platform !== "win32",
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let stdout = "";
   let stderr = "";
   child.stdout?.setEncoding("utf8");

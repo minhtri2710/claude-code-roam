@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { discoverClaudeModels, runClaudeRequest } from "../src/claude-cli.ts";
+import { captureProcess, discoverClaudeModels, runClaudeRequest } from "../src/claude-cli.ts";
 import type { NativeFrame } from "../src/native-types.ts";
 
 const posix = { skip: process.platform === "win32" };
@@ -61,4 +61,13 @@ const unread = (end: string) =>
 test("a request fails when Claude Code exits and something it started holds its input", { ...posix, timeout: 5_000 }, () =>
   withFake(unread("exec 3<&0\nsleep 3 <&3 >/dev/null 2>&1 &"), async (env, root) => {
     await assert.rejects(turn(env, root, [says("x".repeat(4_000_000))]), /stdin closed/);
+  }));
+
+test("a command that takes too long is stopped with the processes it started", { ...posix, timeout: 10_000 }, () =>
+  withFake('#!/bin/sh\nsleep 5 &\necho $! > "$1"\nwait\n', async (env, root) => {
+    const file = join(root, "pid");
+    await assert.rejects(captureProcess(env.PI_CLAUDE_CODE_COMMAND!, [file], { PATH: process.env.PATH! }, undefined, 500));
+    const pid = Number(await readFile(file, "utf8"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   }));
