@@ -205,6 +205,23 @@ test("tries again when a stream ends inside an event", () =>
     assert.equal(isRetryableAssistantError(answer), true, answer.errorMessage);
   }));
 
+for (const [label, body] of [
+  ["between events", sse([START, ...textBlock("part")])],
+  ["inside its first event", 'event: message_start\ndata: {"type":"message_st'],
+  ["after a comment", ": hello\n\n"],
+] as const) {
+  test(`tries again when an event stream under another content type drops ${label}`, () =>
+    relayed(
+      (_request, response) => response.writeHead(200, { "content-type": "text/plain" }).end(body),
+      async (ask) => {
+        const answer = await ask([says("hi")]);
+        assert.equal(answer.stopReason, "error");
+        assert.equal(isRetryableAssistantError(answer), true, answer.errorMessage);
+        assert.doesNotMatch(answer.errorMessage!, /upstream said|message_start|hello/);
+      },
+    ));
+}
+
 test("reads a last event that no blank line ends", () =>
   relayed(streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]).trimEnd()), async (ask) => {
     const answer = await ask([says("hi")]);

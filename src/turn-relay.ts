@@ -258,6 +258,8 @@ export class TurnRelay {
   errorText(): string {
     if (this.capture.error) return this.capture.error;
     const text = this.errorBody.toString("utf8");
+    // An event stream under another content type is no message; it was cut off.
+    if (this.status === 200 && /^\s*(?:event|data|id|retry)?:/u.test(text)) return "";
     try {
       const payload = JSON.parse(text) as { error?: { message?: unknown } };
       return typeof payload.error?.message === "string" ? payload.error.message : text;
