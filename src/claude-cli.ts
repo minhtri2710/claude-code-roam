@@ -642,9 +642,20 @@ async function writeFrame(child: ChildProcess, frame: NativeFrame): Promise<stri
   if (!child.stdin?.writable) throw new Error("Claude Code stdin closed during history replay");
   const uuid = randomUUID();
   if (!child.stdin.write(`${JSON.stringify({ ...frame, uuid })}\n`)) {
+    const stdin = child.stdin;
     await new Promise<void>((resolve, reject) => {
-      child.stdin!.once("drain", resolve);
-      child.stdin!.once("error", reject);
+      const settle = (error?: Error) => {
+        stdin.off("drain", settle);
+        stdin.off("error", settle);
+        stdin.off("close", onClose);
+        if (error) reject(error);
+        else resolve();
+      };
+      // Node closes the input without an error when the process has exited, also after an abort killed it.
+      const onClose = () => settle(new Error("Claude Code stdin closed during history replay"));
+      stdin.once("drain", settle);
+      stdin.once("error", settle);
+      stdin.once("close", onClose);
     });
   }
   return uuid;
@@ -1259,6 +1270,7 @@ class ClaudeProcess {
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
+      child.stdin?.on("error", () => {});
       const queue = new AsyncQueue<NativeOutputEvent>();
       const reader = createInterface({ input: child.stdout!, crlfDelay: Infinity });
       const readTask = (async () => {
