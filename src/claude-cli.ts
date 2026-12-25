@@ -488,6 +488,10 @@ export function spawnCommand(
 ): ChildProcess {
   if (process.platform !== "win32") return spawn(command, args, options);
   if (/\.(?:cmd|bat)$/iu.test(command)) {
+    // No escaping keeps a line break from ending the command there.
+    if ([command, ...args].some((token) => /[\r\n]/u.test(token))) {
+      throw new Error("Claude Code cannot be started through cmd.exe with a line break in its command line");
+    }
     const comspec = envValue(options?.env ?? {}, "COMSPEC") || process.env.COMSPEC || "cmd.exe";
     const line = `"${[escapeCmdCommand(command), ...args.map(escapeCmdArgument)].join(" ")}"`;
     return spawn(comspec, ["/d", "/s", "/c", line], { ...options, windowsVerbatimArguments: true });
