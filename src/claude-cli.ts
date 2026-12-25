@@ -361,12 +361,23 @@ export async function discoverClaudeModels(
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => (stderr = (stderr + chunk).slice(-65_536)));
 
-  const abort = () => killProcessTree(child);
+  // Claude Code may exit, or fail to start, before its output is read to the end.
+  const exited = childExit(child);
+  child.stdin?.on("error", () => {});
+  const reader = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+  exited.catch(() => reader.close());
+
+  const abort = () => {
+    killProcessTree(child);
+    // A process it left behind may keep the output open.
+    reader.close();
+    child.stdout?.destroy();
+  };
   signal?.addEventListener("abort", abort, { once: true });
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    killProcessTree(child);
+    abort();
   }, timeoutMs);
 
   const requestId = `pi-models-${Date.now()}`;
@@ -383,7 +394,6 @@ export async function discoverClaudeModels(
 
   let models: DiscoveredClaudeModel[] | undefined;
   try {
-    const reader = createInterface({ input: child.stdout!, crlfDelay: Infinity });
     for await (const line of reader) {
       if (!line.trim()) continue;
       let event: Record<string, unknown>;
@@ -398,7 +408,7 @@ export async function discoverClaudeModels(
       const response = envelope.response as Record<string, unknown> | undefined;
       if (Array.isArray(response?.models)) models = response.models.filter(isDiscoveredModel);
     }
-    const exitCode = await childExit(child);
+    const exitCode = await exited;
     signal?.throwIfAborted();
     if (timedOut) throw new Error("Claude Code model discovery timed out");
     if (exitCode !== 0) throw new Error(`Claude Code model discovery failed${stderr ? `: ${stderr.trim().slice(-500)}` : ""}`);
