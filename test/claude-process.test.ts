@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { captureProcess, discoverClaudeModels, runClaudeRequest } from "../src/claude-cli.ts";
+import { captureProcess, discoverClaudeModels, getClaudeStatus, LOGIN_HINT, runClaudeRequest } from "../src/claude-cli.ts";
 import type { NativeFrame } from "../src/native-types.ts";
 
 const posix = { skip: process.platform === "win32" };
@@ -71,6 +71,64 @@ test("a command that takes too long is stopped with the processes it started", {
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   }));
+
+/**
+ * Checks the login with a stand-in whose nth call runs the nth of `calls`, the last one also after that. Answers the
+ * outcome and how many calls there were, and fails when one of their processes still runs.
+ */
+async function status(calls: string[], { limit = 1_500, abortAfter }: { limit?: number; abortAfter?: number } = {}) {
+  const cases = calls.map((call, index) => `${index === calls.length - 1 ? "*" : index + 1}) ${call} ;;`).join("\n");
+  const source = `#!/bin/sh\necho $$ >> "$PIDS"\necho x >> "$PIDS.calls"\ncase $(($(wc -l < "$PIDS.calls"))) in\n${cases}\nesac\n`;
+  let outcome: Awaited<ReturnType<typeof getClaudeStatus>> | undefined;
+  let error: unknown;
+  let count = 0;
+  await withFake(source, async (env, root) => {
+    const PIDS = join(root, "pids");
+    const signal = abortAfter === undefined ? undefined : AbortSignal.timeout(abortAfter);
+    await getClaudeStatus({ ...env, PATH: process.env.PATH, PIDS }, signal, limit).then(
+      (value) => (outcome = value),
+      (reason) => (error = reason),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    count = (await readFile(`${PIDS}.calls`, "utf8")).trim().split("\n").length;
+    for (const pid of (await readFile(PIDS, "utf8")).trim().split("\n")) assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+  });
+  return { outcome, error, count };
+}
+const HANGS = 'sleep 20 & echo $! >> "$PIDS"; wait';
+const ANSWERS = `echo '{"loggedIn":true}'`;
+
+test("a status check that outlives its limit is tried once more", { ...posix, timeout: 15_000 }, async () => {
+  const { outcome, count } = await status([HANGS, ANSWERS]);
+  assert.equal(outcome?.loggedIn, true, outcome?.detail);
+  assert.equal(count, 2);
+});
+
+test("a status check that outlives its limit twice says that it timed out", { ...posix, timeout: 15_000 }, async () => {
+  const { outcome, count } = await status([HANGS], { limit: 700 });
+  assert.equal(outcome?.detail, "Claude Code status check failed: timed out after 700 ms");
+  assert.equal(outcome?.diagnostic, true);
+  assert.equal(count, 2);
+});
+
+for (const [when, abortAfter, calls] of [["first", 700, 1], ["second", 2_200, 2]] as const) {
+  test(`an abort ends a status check in its ${when} try`, { ...posix, timeout: 15_000 }, async () => {
+    const started = Date.now();
+    const { outcome, error, count } = await status([HANGS], { abortAfter });
+    assert.equal(outcome, undefined);
+    assert.ok(error);
+    assert.equal(count, calls);
+    assert.ok(Date.now() - started < abortAfter + 700);
+  });
+}
+
+test("a logout and a crash of the status check are reported without another try", { ...posix, timeout: 15_000 }, async () => {
+  const logout = await status([`echo '{"loggedIn":false}'; exit 1`, ANSWERS]);
+  assert.deepEqual([logout.outcome?.detail, logout.outcome?.diagnostic, logout.count], [LOGIN_HINT, undefined, 1]);
+  const crash = await status(["kill -KILL $$", ANSWERS]);
+  assert.equal(crash.outcome?.detail, "Claude Code status check failed: Claude Code exited from signal SIGKILL");
+  assert.equal(crash.count, 1);
+});
 
 test("a session does not wait for another one's Claude Code to start", { ...posix, timeout: 10_000 }, () =>
   withFake(`#!/bin/sh\nif [ "$1" = auth ]; then sleep "$FAKE_LOGIN"; fi\nexit 3\n`, async (env, root) => {

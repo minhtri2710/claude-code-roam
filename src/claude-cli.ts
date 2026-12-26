@@ -166,6 +166,8 @@ function claudeEnvironment(env: Record<string, string | undefined>): Record<stri
   return output;
 }
 
+class CommandTimeout extends Error {}
+
 /** Run a Claude Code command to completion and capture its output. Exported for tests. */
 export async function captureProcess(
   command: string,
@@ -190,11 +192,20 @@ export async function captureProcess(
 
   const abort = () => killProcessTree(child);
   signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(abort, timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    abort();
+  }, timeoutMs);
   try {
     const code = await childExit(child);
     signal?.throwIfAborted();
+    // On Windows a killed process ends with an exit code, not a signal.
+    if (timedOut) throw new Error("Claude Code was stopped");
     return { code, stdout, stderr };
+  } catch (error) {
+    if (timedOut && !signal?.aborted) throw new CommandTimeout(`timed out after ${timeoutMs} ms`, { cause: error });
+    throw error;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
@@ -227,6 +238,7 @@ function statusPayload(stdout: string): Record<string, unknown> | undefined {
 export async function getClaudeStatus(
   envInput: Record<string, string | undefined> = process.env,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<ClaudeStatus> {
   const env = claudeEnvironment(envInput);
   const command = await resolveClaudeExecutable(env);
@@ -234,7 +246,12 @@ export async function getClaudeStatus(
 
   let result: { code: number; stdout: string; stderr: string };
   try {
-    result = await captureProcess(command, ["auth", "status"], env, signal);
+    const check = () => captureProcess(command, ["auth", "status"], env, signal, timeoutMs);
+    // The limit also runs while the computer sleeps, so on waking it may end a check that had no time to answer.
+    result = await check().catch((error: unknown) => {
+      if (error instanceof CommandTimeout) return check();
+      throw error;
+    });
   } catch (error) {
     if (signal?.aborted) throw error;
     const message = error instanceof Error ? error.message : String(error);
