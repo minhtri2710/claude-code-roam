@@ -163,7 +163,6 @@ export class TurnRelay {
   upstreamFailed = false;
   errorBody = Buffer.alloc(0);
   originalRequestBody?: Buffer;
-  requestBody?: Buffer;
 
   private readonly upstream: URL;
   private readonly prefix = `/turn/${randomBytes(32).toString("base64url")}`;
@@ -223,7 +222,6 @@ export class TurnRelay {
     this.upstreamFailed = false;
     this.errorBody = Buffer.alloc(0);
     this.originalRequestBody = undefined;
-    this.requestBody = undefined;
     this.transformRequest = transformRequest;
     this.requestBetas = requestBetas;
     this.cancelled = false;
@@ -231,6 +229,7 @@ export class TurnRelay {
 
   /** Disarm the current turn without closing the worker-scoped HTTP server. */
   finishTurn(): void {
+    this.originalRequestBody = undefined;
     if (this.cancelled) return;
     this.cancelled = true;
     for (const socket of this.sockets) socket.destroy(new Error("Claude Code request aborted"));
@@ -317,7 +316,6 @@ export class TurnRelay {
       let body = await this.readBody(request);
       this.originalRequestBody = Buffer.from(body);
       if (this.transformRequest) body = this.transformRequest(body);
-      this.requestBody = Buffer.from(body);
       if (this.cancelled) return;
 
       const headers: http.OutgoingHttpHeaders = {};

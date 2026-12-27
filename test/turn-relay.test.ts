@@ -74,6 +74,7 @@ test("relays one upstream Messages request and captures its SSE response", async
     assert.deepEqual(observed.at(-1), "message_stop");
 
     relay.finishTurn();
+    assert.equal(relay.originalRequestBody, undefined);
     const nextObserved: string[] = [];
     relay.beginTurn((event) => nextObserved.push(event.type));
     const next = await fetch(`${baseUrl}/v1/messages`, { method: "POST", body: '{"turn":2}' });
