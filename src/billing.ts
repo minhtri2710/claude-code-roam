@@ -18,11 +18,20 @@ export interface RateLimitInfo {
   [key: string]: unknown;
 }
 
-// Anthropic rejects or reroutes requests it classifies as third-party app
-// usage with these messages. Every message we produce contains "billing" so
-// Pi's retry classifier treats it as a non-retryable account error.
-const USAGE_CREDITS_REJECTION =
-  /third-party apps now draw from your extra usage|out of extra usage|draws? from your usage credits/iu;
+// Anthropic rejects or reroutes requests with these words when the plan does not
+// cover them. Every message we produce contains "billing" so Pi's retry
+// classifier treats it as a non-retryable account error.
+const BILLING = /usage ?credit|extra ?usage|out of credits|credit ?balance|spend(?:ing)? ?limit/u;
+
+/** The message in lower case with spaces, `_` and `-` as one space, without the rest of a path or model id; web addresses stay. */
+function plainText(message: string): string {
+  return message
+    .replace(/(?<![\w.~@/-])[\w.~@-]*\/[\w.~@/-]*/gu, (path) =>
+      /^(?:\/\/|[\w-]+(?:\.[\w-]+)+\/)/u.test(path) ? path : path.replace(/(?<=[a-z0-9])\/.*/iu, " "),
+    )
+    .toLowerCase()
+    .replace(/[\s_-]+/gu, " ");
+}
 
 export function usageCreditsAllowed(env: Record<string, string | undefined>): boolean {
   return envFlagEnabled(env[ALLOW_USAGE_CREDITS_ENV]);
@@ -37,13 +46,13 @@ export function usageCreditsChargeError(info: RateLimitInfo): Error {
   );
 }
 
-/** Rewrite an Anthropic usage-credit rejection into an actionable, non-retryable error. */
+/** Rewrite a rejection over usage credits, a spend limit or a credit balance into an actionable, non-retryable error. */
 export function describeUsageCreditsRejection(message: string): string | undefined {
-  if (!USAGE_CREDITS_REJECTION.test(message)) return undefined;
+  if (!BILLING.test(plainText(message))) return undefined;
   return (
-    "Claude Code billing: Anthropic did not accept this request on your Claude plan limits and wants to charge " +
-    "it to usage credits. This happens when your plan limit is used up, or when Anthropic classifies the " +
-    "request as third-party app usage. Pi will not retry it. Original error: " +
+    "Claude Code billing: Anthropic did not accept this request on your Claude plan limits. This happens when " +
+    "your plan limit or spend limit is used up, when your credit balance is too low, when the request needs usage " +
+    "credits, or when Anthropic classifies it as third-party app usage. Pi will not retry it. Original error: " +
     message
   );
 }

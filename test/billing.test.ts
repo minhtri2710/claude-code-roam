@@ -44,6 +44,43 @@ test("rewrites usage-credit rejections into non-retryable billing errors", () =>
   assert.equal(describeUsageCreditsRejection("Claude Code API error: overloaded"), undefined);
 });
 
+test("takes every wording about usage credits, a spend limit or a credit balance for its billing stop", () => {
+  for (const said of [
+    "You're out of usage credits. Run /usage-credits to continue",
+    "Your organization's usage credit cap is reached for this period",
+    "Fable 5 requires usage credits",
+    "Extra usage is required for long context requests",
+    "You've hit your usage limit · resets 3pm · /usage-credits to keep using Claude Code",
+    "You've hit your monthly spend limit",
+    "Spending limit reached",
+    "Your credit balance is too low to access the Anthropic API.",
+    "extra_usage_out_of_credits",
+    "org_out_of_credits",
+    "usage limit reached, see claude.ai/usage-credits",
+    "usage limit reached, see https://claude.ai/settings/extra-usage",
+  ]) {
+    for (const written of [said, ...["\n", "_", "-", "  "].map((gap) => said.replaceAll(" ", gap)), said.toUpperCase()]) {
+      const message = normalizeError(new Error(`429 ${written}`));
+      assert.match(message, /^Claude Code billing:/, written);
+      // An older Utils switches the model on a usage limit unless the text names a spend limit or credit balance.
+      assert.match(message, /spend limit/);
+      assert.equal(isRetryableAssistantError(failedMessage(message)), false, written);
+    }
+  }
+});
+
+test("takes a plain limit, a model id or a path for no billing stop", () => {
+  for (const message of [
+    "429 usage limit reached",
+    "You've hit your usage limit · resets 3pm",
+    "429 rate_limit_error: This request would exceed your account's rate limit.",
+    "503 overloaded: model acme/extra-usage-7b",
+    "ENOENT: no such file or directory, open '/Users/me/spend-limit/usage_credits.json'",
+  ]) {
+    assert.equal(normalizeError(new Error(message)), message);
+  }
+});
+
 test("usage credits are opt-in", () => {
   assert.equal(usageCreditsAllowed({}), false);
   assert.equal(usageCreditsAllowed({ [ALLOW_USAGE_CREDITS_ENV]: "0" }), false);
