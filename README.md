@@ -3,7 +3,7 @@
 A native model provider for Pi Roam. Pick **Claude Code (local)** in Roam to
 send requests through `claude -p`. Roam owns the conversation and executes its
 own tools. The Claude Code subprocess has its built-in tools disabled and sees
-only an inert MCP inventory ([launch arguments](src/claude-cli.ts#L1244-L1271),
+only an inert MCP inventory ([launch arguments](src/claude-cli.ts#L1261-L1288),
 [Roam round-trip test](test/roam.test.ts#L98-L107)). The provider uses the host's
 Claude Code login; it doesn't store the account's credential in Roam
 ([provider configuration](server.ts#L105-L128)).
