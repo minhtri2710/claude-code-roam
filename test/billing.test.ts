@@ -72,8 +72,14 @@ test("takes every wording about usage credits, a spend limit or a credit balance
     "overage_not_provisioned",
     "org_cap_reached",
     "usage limit reached, see https://claude.ai/settings/extra-usage",
+    "insufficient balance",
+    "insufficient funds",
+    "Your credits are exhausted",
+    "Please add credits to go on",
+    "budget exceeded",
+    "usage limit reached, extra \\u2014 usage",
   ]) {
-    for (const written of [said, ...["\n", "_", "-", "  "].map((gap) => said.replaceAll(" ", gap)), said.toUpperCase()]) {
+    for (const written of [said, ...["\n", "_", "-", "  ", ": ", "—", " – "].map((gap) => said.replaceAll(" ", gap)), said.toUpperCase()]) {
       const message = normalizeError(new Error(`429 ${written}`));
       assert.match(message, /^Claude Code billing:/, written);
       // An older Utils switches the model on a usage limit unless the text names a spend limit or credit balance.
@@ -89,9 +95,17 @@ test("takes a plain limit for no billing stop", () => {
     "You've hit your usage limit · resets 3pm",
     "429 rate_limit_error: This request would exceed your account's rate limit.",
     "503 overloaded: model acme/some-model-7b",
+    "429 usage limit — reached",
+    "429 rate limit: your budget resets at 3pm",
   ]) {
     assert.equal(normalizeError(new Error(message)), message);
   }
+});
+
+test("reads a long error at once, also one of backslashes only", () => {
+  const started = performance.now();
+  for (const unit of ["\\", "a:", " —", "insufficient ", "add "]) describeUsageCreditsRejection(unit.repeat(200_000));
+  assert.ok(performance.now() - started < 2000);
 });
 
 test("usage credits are opt-in", () => {

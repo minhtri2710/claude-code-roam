@@ -22,14 +22,14 @@ export interface RateLimitInfo {
 // cover them. Every message we produce contains "billing" so Pi's retry
 // classifier treats it as a non-retryable account error.
 const BILLING =
-  /usage ?credit|extra ?usage|out of credits|credit ?balance|spend(?:ing)? ?(?:limit|cap)|zero credit|overage not provisioned|org cap reached/u;
+  /usage ?credit|extra ?usage|out of credits|credits are exhausted|add ?credits|credit ?balance|insufficient ?(?:balance|funds)|budget ?exceeded|spend(?:ing)? ?(?:limit|cap)|zero credit|overage not provisioned|org cap reached/u;
 
-/** The message in lower case with JSON escapes such as \n, spaces, _ and - as one space. */
+/** The message in lower case with JSON escapes such as \n, spaces, _, : and dashes as one space. */
 function plainText(message: string): string {
   return message
-    .replace(/\\+(?:[nrt]|u[0-9a-f]{4})/giu, " ")
+    .replace(/(?<!\\)\\+(?:[nrt]|u[0-9a-f]{4})/giu, " ")
     .toLowerCase()
-    .replace(/[\s_-]+/gu, " ");
+    .replace(/[\s_:\u2010-\u2015-]+/gu, " ");
 }
 
 export function usageCreditsAllowed(env: Record<string, string | undefined>): boolean {
