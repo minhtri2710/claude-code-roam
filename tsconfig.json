@@ -1,7 +1,7 @@
 {
   "extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
   "compilerOptions": {
-    // Pi Roam brings React's types; this package has none of its own.
+    "noEmit": true,
     "paths": {
       "react/jsx-runtime": ["./node_modules/@earendil-works/pi-roam/node_modules/@types/react/jsx-runtime.d.ts"]
     }
