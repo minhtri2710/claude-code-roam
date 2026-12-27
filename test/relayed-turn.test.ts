@@ -186,6 +186,16 @@ for (const [label, partial_json] of [["cut off", '{"path":"/a'], ["not an object
     }));
 }
 
+test("reads tool arguments only once they are whole", () => {
+  const [start, delta, stop] = toolCall('{"path":"/a"}');
+  const more = { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "}" } } as const;
+  return relayed(streams(sse([START, start!, delta!, more, stop!, ...ended("max_tokens")])), async (ask) => {
+    const answer = await ask([says("hi")]);
+    assert.equal(answer.stopReason, "length", answer.errorMessage);
+    assert.deepEqual(answer.content, [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]);
+  });
+});
+
 test("runs a tool call that names no input and gets an empty delta", () => {
   const [start, ...rest] = toolCall("");
   const call = structuredClone(start) as { content_block: { input?: object } };
