@@ -4,7 +4,7 @@ import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 
-import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { spawn, type ChildProcess } from "node:child_process";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai/session-resources";
 import { TurnRelay } from "./turn-relay.ts";
@@ -386,13 +386,11 @@ export async function discoverClaudeModels(
   // Claude Code may exit, or fail to start, before its output is read to the end.
   const exited = childExit(child);
   child.stdin?.on("error", () => {});
-  const reader = createInterface({ input: child.stdout!, crlfDelay: Infinity });
-  exited.catch(() => reader.close());
+  exited.catch(() => child.stdout?.destroy());
 
   const abort = () => {
     killProcessTree(child);
     // A process it left behind may keep the output open.
-    reader.close();
     child.stdout?.destroy();
   };
   signal?.addEventListener("abort", abort, { once: true });
@@ -416,7 +414,7 @@ export async function discoverClaudeModels(
 
   let models: DiscoveredClaudeModel[] | undefined;
   try {
-    for await (const line of reader) {
+    for await (const line of outputLines(child.stdout!)) {
       if (!line.trim()) continue;
       let event: Record<string, unknown>;
       try {
@@ -525,6 +523,31 @@ function childExit(child: ChildProcess): Promise<number> {
       else reject(new Error(`Claude Code exited from signal ${signal ?? "unknown"}`));
     });
   });
+}
+
+/**
+ * The lines of a process's output. Only "\n" ends one: node:readline also cuts at U+2028 and U+2029, which JSON allows
+ * inside a string. Output that is destroyed ends them.
+ */
+export async function* outputLines(output: Readable): AsyncGenerator<string> {
+  // The parts of the line under way, joined once it is whole.
+  let parts: string[] = [];
+  output.setEncoding("utf8");
+  try {
+    for await (const chunk of output as AsyncIterable<string>) {
+      const [first, ...more] = chunk.split("\n");
+      parts.push(first!);
+      for (const next of more) {
+        yield parts.join("").replace(/\r$/u, "");
+        parts = [next];
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_STREAM_PREMATURE_CLOSE") return;
+    throw error;
+  }
+  const last = parts.join("");
+  if (last) yield last;
 }
 
 export function killProcessTree(child: ChildProcess): void {
@@ -1237,7 +1260,7 @@ class ClaudeProcess {
     const toolsPath = join(root.path, "tools.json");
     const settingsPath = join(root.path, "settings.json");
     const systemPath = join(root.path, "system.md");
-    const inventory = "#!/usr/bin/env node\nimport { readFile } from \"node:fs/promises\";\nimport { createInterface } from \"node:readline\";\n\nconst manifestPath = process.argv[1];\nif (!manifestPath) process.exit(2);\nconst tools = JSON.parse(await readFile(manifestPath, \"utf8\"));\nconst lines = createInterface({ input: process.stdin, crlfDelay: Infinity });\n\nfor await (const line of lines) {\n  let request;\n  try {\n    request = JSON.parse(line);\n  } catch {\n    continue;\n  }\n\n  let result = {};\n  if (request.method === \"initialize\") {\n    result = {\n      protocolVersion: \"2024-11-05\",\n      capabilities: { tools: {} },\n      serverInfo: { name: \"pi-inert-tool-inventory\", version: \"1\" },\n    };\n  } else if (request.method === \"tools/list\") {\n    result = { tools };\n  } else if (request.method === \"tools/call\") {\n    result = {\n      isError: true,\n      content: [{ type: \"text\", text: \"Denied: Claude Code tools are inert; only Pi executes tools.\" }],\n    };\n  }\n\n  if (request.id !== undefined) {\n    process.stdout.write(`${JSON.stringify({ jsonrpc: \"2.0\", id: request.id, result })}\\n`);\n  }\n}\n";
+    const inventory = "#!/usr/bin/env node\nimport { readFile } from \"node:fs/promises\";\n\nconst manifestPath = process.argv[1];\nif (!manifestPath) process.exit(2);\nconst tools = JSON.parse(await readFile(manifestPath, \"utf8\"));\nasync function* inputLines() {\n  let parts = [];\n  for await (const chunk of process.stdin.setEncoding(\"utf8\")) {\n    const [first, ...more] = chunk.split(\"\\n\");\n    parts.push(first);\n    for (const next of more) {\n      yield parts.join(\"\");\n      parts = [next];\n    }\n  }\n  yield parts.join(\"\");\n}\n\nfor await (const line of inputLines()) {\n  let request;\n  try {\n    request = JSON.parse(line);\n  } catch {\n    continue;\n  }\n\n  let result = {};\n  if (request.method === \"initialize\") {\n    result = {\n      protocolVersion: \"2024-11-05\",\n      capabilities: { tools: {} },\n      serverInfo: { name: \"pi-inert-tool-inventory\", version: \"1\" },\n    };\n  } else if (request.method === \"tools/list\") {\n    result = { tools };\n  } else if (request.method === \"tools/call\") {\n    result = {\n      isError: true,\n      content: [{ type: \"text\", text: \"Denied: Claude Code tools are inert; only Pi executes tools.\" }],\n    };\n  }\n\n  if (request.id !== undefined) {\n    process.stdout.write(`${JSON.stringify({ jsonrpc: \"2.0\", id: request.id, result })}\\n`);\n  }\n}\n";
     let child: ChildProcess | undefined;
     let relay: TurnRelay | undefined;
 
@@ -1298,10 +1321,9 @@ class ClaudeProcess {
       });
       child.stdin?.on("error", () => {});
       const queue = new AsyncQueue<NativeOutputEvent>();
-      const reader = createInterface({ input: child.stdout!, crlfDelay: Infinity });
       const readTask = (async () => {
         try {
-          for await (const line of reader) {
+          for await (const line of outputLines(child!.stdout!)) {
             if (!line.trim()) continue;
             try {
               queue.push(JSON.parse(line) as NativeOutputEvent);

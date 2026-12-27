@@ -3,7 +3,7 @@
 A native model provider for Pi Roam. Pick **Claude Code (local)** in Roam to
 send requests through `claude -p`. Roam owns the conversation and executes its
 own tools. The Claude Code subprocess has its built-in tools disabled and sees
-only an inert MCP inventory ([launch arguments](src/claude-cli.ts#L1261-L1288),
+only an inert MCP inventory ([launch arguments](src/claude-cli.ts#L1284-L1311),
 [Roam round-trip test](test/roam.test.ts#L98-L107)). The provider uses the host's
 Claude Code login; it doesn't store the account's credential in Roam
 ([provider configuration](server.ts#L105-L128)).
@@ -47,6 +47,14 @@ credits. By default the plugin stops when it detects usage-credit billing;
 that cannot undo a charge already incurred. Set your usage controls on the
 Claude account if you want to prevent overage
 ([billing handling](src/billing.ts#L21-L47)).
+
+## Limits
+
+- If a turn is aborted, or its stream drops, before a tool call has ended, the
+  message shows that call with empty arguments (`{}`). The tool doesn't run.
+- If a session's worker is killed with SIGKILL, its `pi-roam-claude-*` folder
+  stays in the temporary directory, with the system prompt, the tool list and
+  the request settings in it. Delete it by hand.
 
 ## Tests
 
