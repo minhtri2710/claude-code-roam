@@ -57,6 +57,20 @@ test("takes every wording about usage credits, a spend limit or a credit balance
     "extra_usage_out_of_credits",
     "org_out_of_credits",
     "usage limit reached, see claude.ai/usage-credits",
+    "{\"message\":\"You've hit your usage limit\\n/usage-credits to keep going\"}",
+    "usage limit reached, usage\\ncredits",
+    "usage limit reached\\t/usage-credits",
+    "usage limit reached \\u00b7/usage-credits",
+    "usage limit reached/usage-credits",
+    "usage limit reached, extra/usage credits",
+    "usage limit reached, http://localhost:3000/usage-credits",
+    "usage limit reached: model acme/extra-usage-7b",
+    "individual_spend_cap",
+    "channel_spend_cap",
+    "group_zero_credit_limit",
+    "seat_tier_zero_credit_limit",
+    "overage_not_provisioned",
+    "org_cap_reached",
     "usage limit reached, see https://claude.ai/settings/extra-usage",
   ]) {
     for (const written of [said, ...["\n", "_", "-", "  "].map((gap) => said.replaceAll(" ", gap)), said.toUpperCase()]) {
@@ -69,13 +83,12 @@ test("takes every wording about usage credits, a spend limit or a credit balance
   }
 });
 
-test("takes a plain limit, a model id or a path for no billing stop", () => {
+test("takes a plain limit for no billing stop", () => {
   for (const message of [
     "429 usage limit reached",
     "You've hit your usage limit · resets 3pm",
     "429 rate_limit_error: This request would exceed your account's rate limit.",
-    "503 overloaded: model acme/extra-usage-7b",
-    "ENOENT: no such file or directory, open '/Users/me/spend-limit/usage_credits.json'",
+    "503 overloaded: model acme/some-model-7b",
   ]) {
     assert.equal(normalizeError(new Error(message)), message);
   }

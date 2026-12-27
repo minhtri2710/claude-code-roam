@@ -21,14 +21,13 @@ export interface RateLimitInfo {
 // Anthropic rejects or reroutes requests with these words when the plan does not
 // cover them. Every message we produce contains "billing" so Pi's retry
 // classifier treats it as a non-retryable account error.
-const BILLING = /usage ?credit|extra ?usage|out of credits|credit ?balance|spend(?:ing)? ?limit/u;
+const BILLING =
+  /usage ?credit|extra ?usage|out of credits|credit ?balance|spend(?:ing)? ?(?:limit|cap)|zero credit|overage not provisioned|org cap reached/u;
 
-/** The message in lower case with spaces, `_` and `-` as one space, without the rest of a path or model id; web addresses stay. */
+/** The message in lower case with JSON escapes such as \n, spaces, _ and - as one space. */
 function plainText(message: string): string {
   return message
-    .replace(/(?<![\w.~@/-])[\w.~@-]*\/[\w.~@/-]*/gu, (path) =>
-      /^(?:\/\/|[\w-]+(?:\.[\w-]+)+\/)/u.test(path) ? path : path.replace(/(?<=[a-z0-9])\/.*/iu, " "),
-    )
+    .replace(/\\+(?:[nrt]|u[0-9a-f]{4})/giu, " ")
     .toLowerCase()
     .replace(/[\s_-]+/gu, " ");
 }

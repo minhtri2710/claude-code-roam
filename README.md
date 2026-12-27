@@ -46,9 +46,11 @@ Anthropic determines whether requests count against plan limits or usage
 credits. By default the plugin stops when it detects usage-credit billing;
 that cannot undo a charge already incurred. Set your usage controls on the
 Claude account if you want to prevent overage
-([billing handling](src/billing.ts#L21-L58)). An error that mentions usage
+([billing handling](src/billing.ts#L21-L57)). An error that mentions usage
 credits, extra usage, a spend limit or a credit balance, also a usage limit that
 only offers usage credits, isn't retried: the turn stops and waits for you.
+This goes by the words of the error, so one that only names a model or path with
+these words stops too.
 
 ## Limits
 
