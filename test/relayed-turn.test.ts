@@ -13,7 +13,7 @@ import type { AnthropicStreamEvent } from "../src/native-types.ts";
 import { streamClaudeCode } from "../src/stream.ts";
 
 // Asks the relay as Claude Code does, naming its pid, and asks once more when told to. With FAKE_MERGE it leaves out
-// answers that only think and joins the user messages around them.
+// answers that only think and joins the user messages around them. With FAKE_STALE it loses its first message after an answer.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -45,6 +45,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (process.env.FAKE_ASK_TWICE) await ask();
   for (const isUsingOverage of JSON.parse(process.env.FAKE_OVERAGE ?? "[]")) send({ type: "rate_limit_event", rate_limit_info: { isUsingOverage } });
   messages.push({ role: "assistant", content: [{ type: "text", text: "ok" }] });
+  if (process.env.FAKE_STALE) messages.shift();
   send({ type: "result", subtype: is_error ? "error_during_execution" : "success", is_error, usage });
 }
 `;
@@ -270,6 +271,41 @@ test("does not continue a process whose further request was denied", () =>
     },
     { FAKE_ASK_TWICE: "1" },
   ));
+
+test("answers on a new process when a kept one has lost its history", () => {
+  const pids: string[] = [];
+  return relayed(
+    (request, response) => {
+      pids.push(String(request.headers["x-pid"]));
+      streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]))(request, response);
+    },
+    async (ask) => {
+      const options = { sessionId: "stale" };
+      const first = await ask([says("one")], options);
+      const second = await ask([says("one"), first, says("two")], options);
+      assert.equal(second.stopReason, "stop", second.errorMessage);
+      assert.equal(new Set(pids).size, 2);
+    },
+    { FAKE_STALE: "1" },
+  );
+});
+
+test("asks only once when the upstream drops the request of a kept process", () => {
+  let asked = 0;
+  return relayed(
+    (request, response) => {
+      if (++asked > 1) return response.destroy();
+      streams(sse([START, ...textBlock("ok"), ...ended("end_turn")]))(request, response);
+    },
+    async (ask) => {
+      const options = { sessionId: "dropped" };
+      const first = await ask([says("one")], options);
+      const second = await ask([says("one"), first, says("two")], options);
+      assert.equal(second.stopReason, "error");
+      assert.equal(asked, 2);
+    },
+  );
+});
 
 test("stops for usage credits also when a later report of the turn says otherwise", () =>
   relayed(

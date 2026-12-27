@@ -1389,7 +1389,7 @@ class ClaudeProcess {
 
   /** True once the current turn streamed output or reached the upstream API. */
   get startedOutput(): boolean {
-    return this.delivered || this.relay.used;
+    return this.delivered || this.relay.sent;
   }
 
   async run(input: RunClaudeInput, continuation: boolean): Promise<RunClaudeOutput> {
