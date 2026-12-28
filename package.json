@@ -1,6 +1,8 @@
 {
   "name": "claude-code-roam",
   "version": "0.1.0",
+  "description": "Use Claude Code's local login as a model provider while Pi Roam owns tool execution.",
+  "keywords": ["pi-roam-plugin"],
   "private": true,
   "type": "module",
   "license": "MIT",

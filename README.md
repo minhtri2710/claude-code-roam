@@ -68,7 +68,7 @@ With the matching Pi Roam package available in `node_modules` (for the 1.10.0
 pilot, use the host's installed Roam package), run `npm test`. The integration
 fixture tests provider dispatch, streamed text, Roam-side tool execution and
 result replay, and child termination on cancellation. It doesn't sign in or
-contact Anthropic ([test script](package.json#L13-L15),
+contact Anthropic ([test script](package.json#L15-L17),
 [fixture](test/fixtures/claude.mjs)).
 
 Transport adapted from [pi-claude-code](https://github.com/minhtri2710/pi-claude-code/tree/1011bac7db81ebacb614dfeb720608f1f5909edd)
