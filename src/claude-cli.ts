@@ -295,6 +295,11 @@ export async function getClaudeStatus(
 }
 
 const READY_STATUS_TTL_MS = 60_000;
+/**
+ * Longer than elsewhere, for a slow computer. When it runs out, an earlier login is no stand-in for the answer: the
+ * account may have changed in the same configuration folder.
+ */
+const READY_STATUS_TIMEOUT_MS = 50_000;
 const readyStatusCache = new Map<string, { command: string; expires: number }>();
 
 /**
@@ -317,7 +322,7 @@ async function readyClaudeCommand(
   const cached = readyStatusCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.command;
 
-  const status = await getClaudeStatus(env, signal);
+  const status = await getClaudeStatus(env, signal, READY_STATUS_TIMEOUT_MS);
   if (!status.available || !status.command) throw new Error(INSTALL_HINT);
   if (!status.loggedIn) {
     readyStatusCache.delete(key);

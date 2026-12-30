@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { type AssistantMessage, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { captureProcess, discoverClaudeModels, getClaudeStatus, LOGIN_HINT, runClaudeRequest } from "../src/claude-cli.ts";
 import type { NativeFrame } from "../src/native-types.ts";
 
@@ -129,6 +130,89 @@ test("a logout and a crash of the status check are reported without another try"
   assert.equal(crash.outcome?.detail, "Claude Code status check failed: Claude Code exited from signal SIGKILL");
   assert.equal(crash.count, 1);
 });
+
+/**
+ * Runs turns with a stand-in whose nth login check runs the nth of `calls`, the last one also after that. Time is
+ * mocked: `after` lets each of `times` pass once another check has started, then aborts the turn or lets the checks
+ * that are SLOW answer, and gives the turn's error.
+ */
+async function turns(
+  context: TestContext,
+  calls: string[],
+  run: (after: (times: number[], abort?: AbortController) => Promise<Error>, log: () => Promise<string[]>) => Promise<void>,
+) {
+  const wait = setTimeout;
+  const cases = calls.map((call, index) => `${index === calls.length - 1 ? "*" : index + 1}) ${call} ;;`).join("\n");
+  const source = `#!/bin/sh\necho "$1" >> "$LOG"\n[ "$1" = auth ] || exit 3\ncase $(($(grep -c auth "$LOG"))) in\n${cases}\nesac\n`;
+  await withFake(source, async (env, root) => {
+    const LOG = join(root, "log");
+    const GO = join(root, "go");
+    const log = async () => (await readFile(LOG, "utf8").catch(() => "")).trim().split("\n").filter(Boolean);
+    context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    await run(async (times, abort) => {
+      await rm(GO, { force: true });
+      let checks = (await log()).length;
+      let error: Error | undefined;
+      const ended = turn({ ...env, PATH: process.env.PATH!, PIDS: join(root, "pids"), LOG, GO }, root, [says("hi")], {
+        signal: abort?.signal,
+      }).then(() => assert.fail("the stand-in answers no turn"), (reason: Error) => (error = reason));
+      for (const time of times) {
+        checks++;
+        while (!error && (await log()).length < checks) await new Promise((resolve) => wait(resolve, 10));
+        context.mock.timers.tick(time);
+      }
+      if (abort) {
+        // Time for a check that ran out to end by itself.
+        await new Promise((resolve) => wait(resolve, 200));
+        abort.abort();
+      } else await writeFile(GO, "");
+      return ended;
+    }, log);
+    context.mock.timers.reset();
+  });
+}
+const SLOW = 'while [ ! -e "$GO" ]; do sleep 0.05; done';
+
+test("a login check that answers after 30 s is not started again", { ...posix, timeout: 15_000 }, (context) =>
+  turns(context, [`${SLOW}; ${ANSWERS}`], async (after, log) => {
+    assert.doesNotMatch((await after([30_000])).message, /status check failed/);
+    assert.deepEqual(await log(), ["auth", "-p"]);
+  }));
+
+test("a turn goes on when its login check hangs once and then answers after 30 s", { ...posix, timeout: 15_000 }, (context) =>
+  turns(context, [HANGS, `${SLOW}; ${ANSWERS}`], async (after, log) => {
+    assert.doesNotMatch((await after([50_000, 30_000])).message, /status check failed/);
+    assert.deepEqual(await log(), ["auth", "auth", "-p"]);
+  }));
+
+test("a login check that hangs twice ends the turn with an error Pi retries, also after a good login", { ...posix, timeout: 15_000 }, (context) =>
+  turns(context, [ANSWERS, HANGS], async (after, log) => {
+    await after([]);
+    context.mock.timers.tick(61_000);
+    const { message } = await after([50_000, 50_000]);
+    assert.equal(message, "Claude Code status check failed: timed out after 50000 ms");
+    assert.equal(isRetryableAssistantError({ stopReason: "error", errorMessage: message } as AssistantMessage), true);
+    assert.deepEqual(await log(), ["auth", "-p", "auth", "auth"]);
+  }));
+
+for (const [what, answer, said] of [
+  ["a logout", `echo '{"loggedIn":false}'; exit 1`, LOGIN_HINT],
+  ["an unreadable answer", "echo broken", "Claude Code status check failed (exit 0): unexpected auth status output: broken"],
+] as const) {
+  test(`${what} after a hang ends the turn, also after a good login`, { ...posix, timeout: 15_000 }, (context) =>
+    turns(context, [ANSWERS, HANGS, `${SLOW}; ${answer}`], async (after, log) => {
+      await after([]);
+      context.mock.timers.tick(61_000);
+      assert.equal((await after([50_000, 30_000])).message, said);
+      assert.deepEqual(await log(), ["auth", "-p", "auth", "auth"]);
+    }));
+}
+
+test("an abort ends a turn in the second try of its login check", { ...posix, timeout: 15_000 }, (context) =>
+  turns(context, [HANGS, HANGS], async (after, log) => {
+    assert.doesNotMatch((await after([50_000, 30_000], new AbortController())).message, /status check failed/);
+    assert.deepEqual(await log(), ["auth", "auth"]);
+  }));
 
 test("a session does not wait for another one's Claude Code to start", { ...posix, timeout: 10_000 }, () =>
   withFake(`#!/bin/sh\nif [ "$1" = auth ]; then sleep "$FAKE_LOGIN"; fi\nexit 3\n`, async (env, root) => {
