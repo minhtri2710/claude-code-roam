@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -212,6 +213,80 @@ test("an abort ends a turn in the second try of its login check", { ...posix, ti
   turns(context, [HANGS, HANGS], async (after, log) => {
     assert.doesNotMatch((await after([50_000, 30_000], new AbortController())).message, /status check failed/);
     assert.deepEqual(await log(), ["auth", "auth"]);
+  }));
+
+/**
+ * Runs `run` while killing does nothing to the stand-ins, each of which writes its process id to `pids` in the folder
+ * and sleeps. Then ends them for real.
+ */
+async function unkillable(
+  context: TestContext,
+  source: string,
+  run: (env: Record<string, string>, root: string, pids: () => Promise<number[]>, end: () => Promise<void>) => Promise<void>,
+) {
+  await withFake(`#!/bin/sh\necho $$ >> "$PIDS"\n${source}\n`, async (env, root) => {
+    const PIDS = join(root, "pids");
+    const pids = async () => (await readFile(PIDS, "utf8").catch(() => "")).split("\n").filter(Boolean).map(Number);
+    const kill = process.kill;
+    const end = async () => {
+      for (const pid of await pids()) {
+        try {
+          kill.call(process, -pid, "SIGKILL");
+        } catch {
+          // It ended by itself.
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    };
+    context.mock.method(process, "kill", () => true);
+    context.mock.method(ChildProcess.prototype, "kill", () => true);
+    try {
+      await run({ ...env, PATH: process.env.PATH!, PIDS }, root, pids, end);
+    } finally {
+      await end();
+      context.mock.restoreAll();
+    }
+  });
+}
+const within = async <T>(ms: number, what: Promise<T>): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`still waiting after ${ms} ms`)), ms)));
+  return Promise.race([what, late]).finally(() => clearTimeout(timer));
+};
+
+test("a status check whose process survives the kill still answers", { ...posix, timeout: 15_000 }, (context) =>
+  unkillable(context, "exec sleep 30", async (env, _root, pids) => {
+    const status = await within(7_000, getClaudeStatus(env, undefined, 300));
+    assert.equal(status.detail, "Claude Code status check failed: timed out after 300 ms");
+    assert.equal((await pids()).length, 2);
+  }));
+
+test("Stop ends a turn whose process survives the kill, in its login check and while it answers", { ...posix, timeout: 20_000 }, async (context) => {
+  for (const [source, count] of [
+    ["exec sleep 30", 1],
+    [`if [ "$1" = auth ]; then ${ANSWERS}; exit; fi\nexec sleep 30`, 2],
+  ] as const) {
+    await unkillable(context, source, async (env, root, pids) => {
+      const abort = new AbortController();
+      const ended = turn(env, root, [says("x".repeat(4_000_000))], { signal: abort.signal, sessionId: "stopped", timeoutMs: 30_000 });
+      ended.catch(() => {});
+      while ((await pids()).length < count) await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      abort.abort();
+      await assert.rejects(within(5_000, ended), (error: Error) => !/still waiting/.test(error.message));
+    });
+  }
+});
+
+test("no more is started while four processes survive the kill, until they end", { ...posix, timeout: 30_000 }, (context) =>
+  unkillable(context, '[ -e "$PIDS.answers" ] && echo done && exit\nexec sleep 30', async (env, _root, pids, end) => {
+    const start = () => captureProcess(env.PI_CLAUDE_CODE_COMMAND!, [], env, undefined, 300);
+    for (let left = 0; left < 4; left++) await assert.rejects(within(5_000, start()), /timed out/);
+    await assert.rejects(within(5_000, start()), /4 of its processes did not end/);
+    assert.equal((await pids()).length, 4);
+    await end();
+    await writeFile(`${env.PIDS}.answers`, "");
+    assert.equal((await start()).stdout, "done\n");
   }));
 
 test("a session does not wait for another one's Claude Code to start", { ...posix, timeout: 10_000 }, () =>
