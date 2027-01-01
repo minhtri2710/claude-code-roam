@@ -3,7 +3,7 @@
 A native model provider for Pi Roam. Pick **Claude Code (local)** in Roam to
 send requests through `claude -p`. Roam owns the conversation and executes its
 own tools. The Claude Code subprocess has its built-in tools disabled and sees
-only an inert MCP inventory ([launch arguments](src/claude-cli.ts#L1284-L1311),
+only an inert MCP inventory ([launch arguments](src/claude-cli.ts#L1322-L1349),
 [Roam round-trip test](test/roam.test.ts#L98-L107)). The provider uses the host's
 Claude Code login; it doesn't store the account's credential in Roam
 ([provider configuration](server.ts#L105-L128)).
@@ -61,6 +61,9 @@ may still be retried.
 - If a session's worker is killed with SIGKILL, its `pi-roam-claude-*` folder
   stays in the temporary directory, with the system prompt, the tool list and
   the request settings in it. Delete it by hand.
+- A `claude` process that doesn't end when it is killed is waited for 2 seconds,
+  then left behind. While four or more such processes of one session still run,
+  that session starts no more, and the error names them.
 
 ## Tests
 

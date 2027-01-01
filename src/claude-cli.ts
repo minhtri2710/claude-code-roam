@@ -506,6 +506,13 @@ export function spawnCommand(
   args: string[],
   options: Parameters<typeof spawn>[2],
 ): ChildProcess {
+  if (leftBehind.size >= MAX_LEFT_BEHIND) {
+    const pids = [...leftBehind].map(({ pid }) => pid).join(", ");
+    throw new Error(
+      `Claude Code was not started: ${leftBehind.size} of its processes did not end when they were killed (${pids}). ` +
+        "End them or restart the computer, then try again.",
+    );
+  }
   if (process.platform !== "win32") return spawn(command, args, options);
   if (/\.(?:cmd|bat)$/iu.test(command)) {
     // No escaping keeps a line break from ending the command there.
@@ -520,9 +527,34 @@ export function spawnCommand(
   return spawn(command, args, options);
 }
 
+/** How long a killed process is waited for. One stuck in the system may outlive it. */
+const KILL_WAIT_MS = 2_000;
+/** While this many killed processes still run, no more are started. */
+const MAX_LEFT_BEHIND = 4;
+const leftBehind = new Set<ChildProcess>();
+const LEFT_BEHIND = Symbol("left behind");
+const killed = new WeakSet<ChildProcess>();
+
+/** Stops waiting for a killed process that doesn't end: nothing of it holds up a request, a Stop or the end of Pi. */
+function leaveBehindLater(child: ChildProcess): void {
+  if (child.signalCode !== null || killed.has(child)) return;
+  killed.add(child);
+  const timer = setTimeout(() => {
+    leftBehind.add(child);
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
+    child.unref();
+    child.emit(LEFT_BEHIND);
+  }, KILL_WAIT_MS);
+  child.once("exit", () => {
+    clearTimeout(timer);
+    leftBehind.delete(child);
+  });
+}
+
 function childExit(child: ChildProcess): Promise<number> {
   return new Promise((resolve, reject) => {
     child.once("error", reject);
+    child.once(LEFT_BEHIND, () => reject(new Error("Claude Code did not end when it was killed")));
     child.once("exit", (code, signal) => {
       if (code !== null) resolve(code);
       else reject(new Error(`Claude Code exited from signal ${signal ?? "unknown"}`));
@@ -557,6 +589,7 @@ export async function* outputLines(output: Readable): AsyncGenerator<string> {
 
 export function killProcessTree(child: ChildProcess): void {
   if (child.exitCode !== null || child.pid === undefined) return;
+  leaveBehindLater(child);
   if (process.platform === "win32") {
     const killer = spawn("taskkill", ["/F", "/T", "/PID", String(child.pid)], {
       stdio: "ignore",
